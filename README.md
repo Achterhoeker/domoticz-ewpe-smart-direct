@@ -1,6 +1,9 @@
 # EwpeSmart Direct - Domoticz Python Plugin
 Python plugin for Domoticz to control ewpe-smart powered air conditioners directly over the local network, without an MQTT bridge, using [greeclimate](https://github.com/cmroche/greeclimate).
 
+This repository is a fork and derivative of the original MQTT-based plugin by Stanislav Demydiuk: [stas-demydiuk/domoticz-ewpe-smart-mqtt-plugin](https://github.com/stas-demydiuk/domoticz-ewpe-smart-mqtt-plugin).
+The original project provides MQTT-based EWPE Smart integration; this fork replaces that transport with direct local-network control.
+
 ![gree-plugin](https://user-images.githubusercontent.com/2734836/49314936-aeffd700-f4f4-11e8-96a7-11310dac543c.PNG)
 
 ## Prerequisites
