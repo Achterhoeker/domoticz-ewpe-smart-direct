@@ -127,6 +127,9 @@ class Device():
         else:
             device.Touch()
 
+    def _format_temperature(self, value):
+        return "{:g}".format(float(value))
+
     def _update_state(self, state):
         address = self.device['mac']
         Domoticz.Debug(json.dumps(state))
@@ -160,13 +163,17 @@ class Device():
         if "SvSt" in state:
             self._update_device('economy', int(state['SvSt']), str(state['SvSt']))
 
-        if "SetTem" in state and "TemRec" in state:
+        if "target_temperature" in state:
+            self._update_device('temp', 0, self._format_temperature(state['target_temperature']))
+        elif "SetTem" in state and "TemRec" in state:
             temperature = state['SetTem'] + (0.5 if state['TemRec'] == 1 else 0)
-            self._update_device('temp', 0, str(temperature))
+            self._update_device('temp', 0, self._format_temperature(temperature))
 
-        if "TemSen" in state and "TemRec" in state: 
-            temperature = state['TemSen'] + (0.5 if state['TemRec'] == 1 else 0) 
-            self._update_device('mtemp', 0, str(temperature)) 
+        if "current_temperature" in state:
+            self._update_device('mtemp', 0, self._format_temperature(state['current_temperature']))
+        elif "TemSen" in state and "TemRec" in state:
+            temperature = state['TemSen'] + (0.5 if state['TemRec'] == 1 else 0)
+            self._update_device('mtemp', 0, self._format_temperature(temperature))
 
         if "Mod" in state:
             n_value = self.get_device(address, 'switch').nValue

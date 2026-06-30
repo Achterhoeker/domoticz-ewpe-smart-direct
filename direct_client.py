@@ -25,33 +25,56 @@ class DirectGreeClient:
         self._loop = None
         self._thread = None
         self._loop_ready = threading.Event()
+        self._stopped = threading.Event()
         self._poll_task = None
 
     def start(self):
         if self._thread is not None:
             return
 
-        self._thread = threading.Thread(target=self._run_loop, name="gree-direct-client", daemon=True)
+        self._loop_ready.clear()
+        self._stopped.clear()
+        self._thread = threading.Thread(target=self._run_loop, name="gree-direct-client")
         self._thread.start()
-        self._loop_ready.wait(timeout=5)
+        if not self._loop_ready.wait(timeout=5):
+            thread = self._thread
+            self.stop()
+            raise RuntimeError(
+                "direct client event loop did not start within 5 seconds"
+                if thread is None or thread.is_alive()
+                else "direct client worker thread exited during startup"
+            )
 
     def stop(self):
-        if self._loop is None:
+        thread = self._thread
+        loop = self._loop
+
+        if thread is None:
             return
 
-        shutdown = asyncio.run_coroutine_threadsafe(self._shutdown(), self._loop)
-        try:
-            shutdown.result(timeout=10)
-        except Exception as err:
-            LOGGER.warning("Failed to shut down direct client cleanly: %s", err)
+        if loop is not None and not loop.is_closed():
+            shutdown = asyncio.run_coroutine_threadsafe(self._shutdown(), loop)
+            try:
+                shutdown.result(timeout=10)
+            except Exception as err:
+                LOGGER.warning("Failed to shut down direct client cleanly: %s", err)
+            finally:
+                try:
+                    loop.call_soon_threadsafe(loop.stop)
+                except RuntimeError:
+                    LOGGER.debug("Direct client loop was already stopping")
 
-        self._loop.call_soon_threadsafe(self._loop.stop)
+        thread.join(timeout=10)
+        if thread.is_alive():
+            LOGGER.warning("Direct client worker thread did not stop within timeout")
+            return
 
-        if self._thread is not None:
-            self._thread.join(timeout=10)
-
+        self._stopped.wait(timeout=1)
         self._thread = None
         self._loop = None
+        self._poll_task = None
+        self._devices.clear()
+        self._loop_ready.clear()
 
     def drain_events(self):
         events = []
@@ -63,7 +86,7 @@ class DirectGreeClient:
                 return events
 
     def send_command(self, mac, state):
-        if self._loop is None or not state:
+        if self._loop is None or self._loop.is_closed() or not state:
             return None
 
         return asyncio.run_coroutine_threadsafe(self._apply_command(mac, state), self._loop)
@@ -84,7 +107,9 @@ class DirectGreeClient:
             if pending:
                 self._loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
 
+            asyncio.set_event_loop(None)
             self._loop.close()
+            self._stopped.set()
 
     async def _shutdown(self):
         if self._poll_task is not None:
@@ -92,7 +117,7 @@ class DirectGreeClient:
             await asyncio.gather(self._poll_task, return_exceptions=True)
             self._poll_task = None
 
-        for device in self._devices.values():
+        for device in list(self._devices.values()):
             transport = getattr(device, "_transport", None)
             if transport is not None:
                 transport.close()
@@ -166,7 +191,7 @@ class DirectGreeClient:
         self._events.put({
             "type": "state_update",
             "mac": device.device_info.mac,
-            "state": dict(device.raw_properties),
+            "state": self._build_state_payload(device),
         })
 
     async def _apply_command(self, mac, state):
@@ -200,11 +225,24 @@ class DirectGreeClient:
         self._events.put({
             "type": "state_update",
             "mac": mac,
-            "state": dict(device.raw_properties),
+            "state": self._build_state_payload(device),
         })
 
     def _emit_error(self, message):
         self._events.put({"type": "error", "message": message})
+
+    def _build_state_payload(self, device):
+        state = dict(device.raw_properties)
+
+        current_temperature = getattr(device, "current_temperature", None)
+        if current_temperature is not None:
+            state["current_temperature"] = current_temperature
+
+        target_temperature = getattr(device, "target_temperature", None)
+        if target_temperature is not None:
+            state["target_temperature"] = target_temperature
+
+        return state
 
     async def _wait_for_state(self, device, timeout=3, interval=0.1, require_non_empty=True):
         elapsed = 0.0
