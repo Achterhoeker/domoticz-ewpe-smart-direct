@@ -1,7 +1,7 @@
 """
-<plugin key="EwpeSmartMqtt" name="EwpeSmart Air Conditioners via MQTT" version="1.0.3">
+<plugin key="EwpeSmartDirect" name="EwpeSmart Air Conditioners Direct" version="2.0.0">
     <description>
-      Plugin to control EwpeSmart powered air conditioners via MQTT bridge including:
+            Plugin to control EwpeSmart powered air conditioners directly over the local network including:
       <ul>
         <li>Gree series with WiFi: Smart, U-CROWN</li>
         <li>Cooper&amp;Hunter series with WiFi: Supreme, Vip Inverter, ICY II, Arctic, Alpha, Alpha NG, Veritas, Veritas NG, ...</li>
@@ -9,12 +9,10 @@
       </ul>
     </description>
     <params>
-        <param field="Address" label="MQTT Server address" width="300px" required="true" default="127.0.0.1"/>
-        <param field="Port" label="Port" width="300px" required="true" default="1883"/>
-        <param field="Username" label="MQTT Username" width="300px" required="false" default=""/>
-        <param field="Password" label="MQTT Password" width="300px" required="false" default="" password="true"/>
-        <param field="Mode1" label="EWPE Smart MQTT Topic" width="300px" required="true" default="ewpe-smart"/>
-        <param field="Mode3" label="MQTT Client ID (optional)" width="300px" required="false" default=""/>
+                <param field="Address" label="Broadcast address (optional)" width="300px" required="false" default=""/>
+                <param field="Port" label="Discovery wait (seconds)" width="150px" required="true" default="5"/>
+                <param field="Mode1" label="Poll interval (seconds)" width="150px" required="true" default="30"/>
+                <param field="Mode3" label="Device MAC filter (optional)" width="300px" required="false" default=""/>
         <param field="Mode6" label="Debug" width="75px">
             <options>
                 <option label="Verbose" value="Verbose"/>
@@ -26,15 +24,12 @@
 </plugin>
 """
 import Domoticz
-import json
-import time
-import re
-from mqtt import MqttClient
 from device import Device
+from direct_client import DirectGreeClient
 
 
-class EwpeSmartOverMqttPlugin:
-    mqttClient = None
+class EwpeSmartDirectPlugin:
+    client = None
 
     def onStart(self):
         self.debugging = Parameters["Mode6"]
@@ -45,46 +40,26 @@ class EwpeSmartOverMqttPlugin:
             Domoticz.Debugging(2)
 
         self.devices = {}
-        self.base_topic = Parameters["Mode1"].strip()
+        broadcast_address = Parameters["Address"].strip()
+        discovery_wait = Parameters["Port"].strip()
+        poll_interval = Parameters["Mode1"].strip()
+        mac_filter = Parameters["Mode3"].strip()
 
-        mqttserver_address = Parameters["Address"].strip()
-        mqttserver_port = Parameters["Port"].strip()
-        mqtt_client_id = Parameters["Mode3"].strip()
-
-        self.mqttClient = MqttClient(mqttserver_address, mqttserver_port, mqtt_client_id,
-                                     self.onMQTTConnected, self.onMQTTDisconnected, self.onMQTTPublish, self.onMQTTSubscribed)
+        try:
+            self.client = DirectGreeClient(broadcast_address, discovery_wait, poll_interval, mac_filter)
+            self.client.start()
+        except Exception as err:
+            self.client = None
+            Domoticz.Error("Failed to start direct EWPE/Gree controller: {}".format(err))
+            Domoticz.Error("Install dependency with: pip install greeclimate")
 
         Domoticz.Debug("onStart called")
 
-    def onMQTTConnected(self):
-        self.mqttClient.subscribe([self.base_topic + '/#'])
-        self.mqttClient.publish(self.base_topic + '/devices/list', '')
-
-    def onMQTTDisconnected(self):
-        Domoticz.Debug("onMQTTDisconnected")
-
-    def onMQTTSubscribed(self):
-        Domoticz.Debug("onMQTTSubscribed")
-
-    def onMQTTPublish(self, topic, message):
-        Domoticz.Debug("MQTT message: " + topic + " " + str(message))
-
-        if topic == self.base_topic + '/devices':
-            Domoticz.Log('Received available devices list')
-            self.devices = {}
-
-            for item in message:
-                mac = item['mac']
-                Domoticz.Log('Device ' + item['name'].strip() + ' (MAC: ' + mac + ')')
-                self.devices[mac] = Device(Devices, self.base_topic, item)
-        else:
-            for mac, device in self.devices.items():
-                if topic.startswith(self.base_topic + '/' + mac):
-                    Domoticz.Debug(self.base_topic + '/' + mac)
-                    device.handle_message(topic, message)
-
     def onStop(self):
         Domoticz.Debug("onStop called")
+        if self.client is not None:
+            self.client.stop()
+            self.client = None
 
     def onCommand(self, Unit, Command, Level, Color):
         Domoticz.Debug("onCommand: " + Command + ", level (" + str(Level) + ") Color:" + Color)
@@ -92,25 +67,38 @@ class EwpeSmartOverMqttPlugin:
 
         if mac in self.devices:
             state = self.devices[mac].handle_command(alias, Command, Level, Color)
-            topic = '/'.join([self.base_topic, mac, 'set'])
-            self.mqttClient.publish(topic, json.dumps(state))
-
-    def onConnect(self, Connection, Status, Description):
-        Domoticz.Debug("onConnect called")
-        self.mqttClient.onConnect(Connection, Status, Description)
-
-    def onDisconnect(self, Connection):
-        self.mqttClient.onDisconnect(Connection)
-
-    def onMessage(self, Connection, Data):
-        self.mqttClient.onMessage(Connection, Data)
+            if self.client is not None:
+                self.client.send_command(mac, state)
 
     def onHeartbeat(self):
-        self.mqttClient.onHeartbeat()
+        self._drain_events()
+
+    def _drain_events(self):
+        if self.client is None:
+            return
+
+        for event in self.client.drain_events():
+            event_type = event.get("type")
+
+            if event_type == "device_found":
+                device_info = event["device"]
+                mac = device_info["mac"]
+
+                if mac not in self.devices:
+                    Domoticz.Log('Discovered direct device ' + device_info['name'].strip() + ' (MAC: ' + mac + ')')
+                    self.devices[mac] = Device(Devices, device_info)
+
+            elif event_type == "state_update":
+                mac = event["mac"]
+                if mac in self.devices:
+                    self.devices[mac].handle_state(event["state"])
+
+            elif event_type == "error":
+                Domoticz.Error(event["message"])
 
 
 global _plugin
-_plugin = EwpeSmartOverMqttPlugin()
+_plugin = EwpeSmartDirectPlugin()
 
 
 def onStart():
@@ -121,21 +109,6 @@ def onStart():
 def onStop():
     global _plugin
     _plugin.onStop()
-
-
-def onConnect(Connection, Status, Description):
-    global _plugin
-    _plugin.onConnect(Connection, Status, Description)
-
-
-def onDisconnect(Connection):
-    global _plugin
-    _plugin.onDisconnect(Connection)
-
-
-def onMessage(Connection, Data):
-    global _plugin
-    _plugin.onMessage(Connection, Data)
 
 
 def onCommand(Unit, Command, Level, Color):

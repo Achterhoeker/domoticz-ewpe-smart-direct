@@ -3,9 +3,9 @@ import json
 import math
 
 class Device():
-    def __init__(self, domoticz_devices, mqtt_base_topic, device):
+    def __init__(self, domoticz_devices, device, topic_prefix=None):
         self.devices = domoticz_devices
-        self.topic = mqtt_base_topic + '/' + device['mac']
+        self.topic = topic_prefix + '/' + device['mac'] if topic_prefix else None
         self._register(device)
 
     def get_first_available_unit(self):
@@ -184,8 +184,11 @@ class Device():
             self._update_device('blades', n_value, s_value)
 
     def handle_message(self, topic, message):
-        if topic == self.topic + '/status':
+        if self.topic and topic == self.topic + '/status':
             self._update_state(message)
+
+    def handle_state(self, state):
+        self._update_state(state)
 
     def handle_command(self, alias, command, level, color):
         cmd = command.upper()
@@ -223,13 +226,13 @@ class Device():
             commands['TemRec'] = 1 if (level - math.floor(level)) > 0 else 0
 
         if alias == 'mode':
-            commands['Mod'] = level / 10
+            commands['Mod'] = int(level / 10)
 
         if alias == 'fan':
-            commands['WdSpd'] = level / 10
+            commands['WdSpd'] = int(level / 10)
 
         if alias == 'blades':
-            commands['SwUpDn'] = level / 10
+            commands['SwUpDn'] = int(level / 10)
 
         return commands
 
