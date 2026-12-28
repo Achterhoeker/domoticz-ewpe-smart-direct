@@ -1,1 +1,2 @@
-greeclimate>=3.2.0
+greeclimate==2.1.4; python_version < "3.10"
+greeclimate==3.2.0; python_version >= "3.10"
