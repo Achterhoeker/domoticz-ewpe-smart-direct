@@ -5,6 +5,7 @@ from importlib.metadata import version
 from ipaddress import IPv4Address
 import json
 import logging
+import os
 import sys
 import threading
 
@@ -47,9 +48,15 @@ class GreeWorker:
         discovery = Discovery(loop=self._loop)
         broadcast_ifaces = [IPv4Address(self.broadcast_address)] if self.broadcast_address else None
         try:
-            device_infos = await discovery.scan(wait_for=self.discovery_wait, bcast_ifaces=broadcast_ifaces)
+            device_infos = await asyncio.wait_for(
+                discovery.scan(wait_for=self.discovery_wait, bcast_ifaces=broadcast_ifaces),
+                timeout=max(2, self.discovery_wait + 2),
+            )
         finally:
-            discovery.close()
+            try:
+                discovery.close()
+            except (AttributeError, OSError):
+                pass
         for device_info in device_infos:
             if self.mac_filter and device_info.mac.lower() != self.mac_filter:
                 continue
@@ -136,16 +143,24 @@ class GreeWorker:
 
 def read_commands(loop, commands):
     try:
-        for line in sys.stdin:
-            try:
-                message = json.loads(line)
-                if not isinstance(message, dict):
-                    raise ValueError("expected an object")
-            except ValueError as err:
-                message = {"type": "invalid", "error": str(err)}
-            loop.call_soon_threadsafe(commands.put_nowait, message)
-            if message.get("type") == "stop":
-                return
+        pending = b""
+        while True:
+            chunk = os.read(sys.stdin.fileno(), 4096)
+            if not chunk:
+                break
+            pending += chunk
+            while b"\n" in pending:
+                raw_line, pending = pending.split(b"\n", 1)
+                line = raw_line.decode("utf-8", errors="replace")
+                try:
+                    message = json.loads(line)
+                    if not isinstance(message, dict):
+                        raise ValueError("expected an object")
+                except ValueError as err:
+                    message = {"type": "invalid", "error": str(err)}
+                loop.call_soon_threadsafe(commands.put_nowait, message)
+                if message.get("type") == "stop":
+                    return
     finally:
         try:
             loop.call_soon_threadsafe(commands.put_nowait, {"type": "stop"})
